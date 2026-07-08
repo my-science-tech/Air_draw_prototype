@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Air Draw — Pinch to Sketch</title>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils@0.3/camera_utils.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils@0.3/drawing_utils.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4/hands.js" crossorigin="anonymous"></script>
+<style>
+  :root{
+    --ink:#0a0e12;
+    --panel:#11171d;
+    --line:#223039;
+    --cyan:#5be3d9;
+    --cyan-dim:#2c8f89;
+    --amber:#e7a24c;
+    --paper:#e9edf0;
+    --muted:#7a8a92;
+  }
+  *{box-sizing:border-box;}
+  html,body{margin:0;height:100%;background:var(--ink);color:var(--paper);
+    font-family: 'Courier New', ui-monospace, Menlo, monospace;}
+  .wrap{display:flex;flex-direction:column;height:100%;}
+  header{
+    padding:14px 18px 10px;border-bottom:1px solid var(--line);
+    display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap;
+  }
+  h1{font-size:15px;letter-spacing:.12em;text-transform:uppercase;margin:0;color:var(--cyan);font-weight:700;}
+  h1 span{color:var(--muted);font-weight:400;}
+  .status{font-size:11px;color:var(--muted);letter-spacing:.05em;}
+  .status b{color:var(--amber);}
+  .stage{
+    position:relative;flex:1;min-height:0;margin:14px;border-radius:6px;overflow:hidden;
+    border:1px solid var(--line);background:#000;
+  }
+  video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1);opacity:0.9;}
+  canvas{position:absolute;inset:0;width:100%;height:100%;transform:scaleX(-1);}
+  #ui-layer{position:absolute;inset:0;pointer-events:none;}
+  .badge{
+    position:absolute;top:12px;left:12px;pointer-events:none;
+    font-size:11px;padding:5px 10px;border-radius:3px;background:rgba(10,14,18,.72);
+    border:1px solid var(--line);letter-spacing:.08em;color:var(--muted);text-transform:uppercase;
+  }
+  .gesture-tag{
+    position:absolute;top:12px;right:12px;pointer-events:none;
+    font-size:12px;padding:6px 12px;border-radius:3px;background:rgba(10,14,18,.78);
+    border:1px solid var(--cyan-dim);color:var(--cyan);letter-spacing:.1em;text-transform:uppercase;
+    transition:opacity .15s, border-color .15s, color .15s;
+  }
+  .gesture-tag.fist{color:var(--amber);border-color:var(--amber);}
+  .placeholder{
+    position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+    flex-direction:column;gap:14px;text-align:center;padding:20px;
+  }
+  .placeholder button{
+    background:var(--cyan);color:#04211f;border:none;padding:12px 26px;font-weight:700;
+    letter-spacing:.08em;text-transform:uppercase;font-size:12px;border-radius:3px;cursor:pointer;
+    font-family:inherit;
+  }
+  .placeholder p{color:var(--muted);font-size:12px;max-width:340px;line-height:1.6;margin:0;}
+  .placeholder .err{color:#e26a5c;font-size:12px;max-width:340px;}
+  controls, .controls{
+    display:flex;align-items:center;gap:16px;padding:10px 18px 16px;flex-wrap:wrap;
+    border-top:1px solid var(--line);
+  }
+  .group{display:flex;align-items:center;gap:8px;}
+  .group label{font-size:10px;color:var(--muted);letter-spacing:.08em;text-transform:uppercase;}
+  .swatch{width:22px;height:22px;border-radius:50%;border:2px solid transparent;cursor:pointer;}
+  .swatch.active{border-color:var(--paper);}
+  button.tool{
+    background:var(--panel);border:1px solid var(--line);color:var(--paper);
+    padding:8px 14px;font-size:11px;letter-spacing:.06em;text-transform:uppercase;
+    border-radius:3px;cursor:pointer;font-family:inherit;
+  }
+  button.tool:hover{border-color:var(--cyan-dim);color:var(--cyan);}
+  input[type=range]{accent-color:var(--cyan);}
+  .legend{display:flex;gap:14px;font-size:10px;color:var(--muted);flex-wrap:wrap;margin-left:auto;}
+  .legend b{color:var(--paper);}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Air Draw <span>/ pinch-to-sketch prototype</span></h1>
+    <div class="status" id="statusLine">initializing…</div>
+  </header>
+
+  <div class="stage">
+    <video id="video" playsinline autoplay muted></video>
+    <canvas id="draw"></canvas>
+    <canvas id="skeleton"></canvas>
+    <div id="uiLayer" class="ui-layer">
+      <div class="badge">your view (mirrored)</div>
+      <div class="gesture-tag" id="gestureTag">—</div>
+    </div>
+    <div class="placeholder" id="placeholder">
+      <p>This demo tracks your hand through the webcam, entirely in your browser — nothing is uploaded. Pinch thumb + index to draw, open your palm to pause, make a fist to erase.</p>
+      <button id="startBtn">Enable camera</button>
+      <p id="errMsg" class="err"></p>
+    </div>
+  </div>
+
+  <div class="controls">
+    <div class="group">
+      <label>Ink</label>
+      <div class="swatch active" style="background:#5be3d9" data-color="#5be3d9"></div>
+      <div class="swatch" style="background:#e7a24c" data-color="#e7a24c"></div>
+      <div class="swatch" style="background:#e26a5c" data-color="#e26a5c"></div>
+      <div class="swatch" style="background:#e9edf0" data-color="#e9edf0"></div>
+    </div>
+    <div class="group">
+      <label>Weight</label>
+      <input type="range" id="widthSlider" min="2" max="16" value="5">
+    </div>
+    <div class="group">
+      <label>Landmarks</label>
+      <button class="tool" id="toggleSkeleton">on</button>
+    </div>
+    <button class="tool" id="clearBtn">Clear canvas</button>
+    <div class="legend">
+      <span><b>Pinch</b> draw</span>
+      <span><b>Open palm</b> pause</span>
+      <span><b>Fist</b> erase</span>
+    </div>
+  </div>
+</div>
+
+<script>
+const video = document.getElementById('video');
+const drawCanvas = document.getElementById('draw');
+const skelCanvas = document.getElementById('skeleton');
+const drawCtx = drawCanvas.getContext('2d');
+const skelCtx = skelCanvas.getContext('2d');
+const statusLine = document.getElementById('statusLine');
+const gestureTag = document.getElementById('gestureTag');
+const placeholder = document.getElementById('placeholder');
+const startBtn = document.getElementById('startBtn');
+const errMsg = document.getElementById('errMsg');
+const clearBtn = document.getElementById('clearBtn');
+const toggleSkeletonBtn = document.getElementById('toggleSkeleton');
+const widthSlider = document.getElementById('widthSlider');
+
+let strokeColor = '#5be3d9';
+let strokeWidth = parseInt(widthSlider.value, 10);
+let showSkeleton = true;
+let lastPoint = null;
+let currentGesture = 'none';
+let smoothedFist = 0; // hysteresis buffer
+
+document.querySelectorAll('.swatch').forEach(sw => {
+  sw.addEventListener('click', () => {
+    document.querySelectorAll('.swatch').forEach(s => s.classList.remove('active'));
+    sw.classList.add('active');
+    strokeColor = sw.dataset.color;
+  });
+});
+widthSlider.addEventListener('input', () => strokeWidth = parseInt(widthSlider.value, 10));
+clearBtn.addEventListener('click', () => drawCtx.clearRect(0, 0, drawCanvas.width, drawCanvas.height));
+toggleSkeletonBtn.addEventListener('click', () => {
+  showSkeleton = !showSkeleton;
+  toggleSkeletonBtn.textContent = showSkeleton ? 'on' : 'off';
+  if (!showSkeleton) skelCtx.clearRect(0, 0, skelCanvas.width, skelCanvas.height);
+});
+
+function resizeCanvases() {
+  const rect = video.getBoundingClientRect();
+  [drawCanvas, skelCanvas].forEach(c => {
+    c.width = rect.width;
+    c.height = rect.height;
+  });
+}
+window.addEventListener('resize', resizeCanvases);
+
+function dist(a, b) {
+  return Math.hypot(a.x - b.x, a.y - b.y);
+}
+
+function classifyGesture(landmarks) {
+  const wrist = landmarks[0];
+  const thumbTip = landmarks[4];
+  const indexTip = landmarks[8];
+  const middleTip = landmarks[12];
+  const ringTip = landmarks[16];
+  const pinkyTip = landmarks[20];
+  const indexMcp = landmarks[5];
+
+  const handScale = dist(wrist, indexMcp) || 0.001;
+  const pinchDist = dist(thumbTip, indexTip) / handScale;
+
+  const tips = [indexTip, middleTip, ringTip, pinkyTip];
+  const avgTipToWrist = tips.reduce((s, t) => s + dist(t, wrist), 0) / tips.length / handScale;
+
+  if (pinchDist < 0.55) return 'pinch';
+  if (avgTipToWrist < 1.15) return 'fist';
+  return 'palm';
+}
+
+function landmarkToCanvasXY(landmark) {
+  return { x: landmark.x * drawCanvas.width, y: landmark.y * drawCanvas.height };
+}
+
+function drawSkeleton(landmarks) {
+  skelCtx.clearRect(0, 0, skelCanvas.width, skelCanvas.height);
+  if (!showSkeleton || typeof drawConnectors === 'undefined') return;
+  drawConnectors(skelCtx, landmarks, HAND_CONNECTIONS, { color: 'rgba(91,227,217,0.5)', lineWidth: 1.5 });
+  drawLandmarks(skelCtx, landmarks, { color: 'rgba(91,227,217,0.9)', radius: 2.5, fillColor: 'rgba(91,227,217,0.9)' });
+}
+
+function onResults(results) {
+  if (!results.multiHandLandmarks || results.multiHandLandmarks.length === 0) {
+    skelCtx.clearRect(0, 0, skelCanvas.width, skelCanvas.height);
+    gestureTag.textContent = 'no hand';
+    gestureTag.classList.remove('fist');
+    lastPoint = null;
+    return;
+  }
+
+  const landmarks = results.multiHandLandmarks[0];
+  drawSkeleton(landmarks);
+
+  const gesture = classifyGesture(landmarks);
+  currentGesture = gesture;
+  gestureTag.textContent = gesture;
+  gestureTag.classList.toggle('fist', gesture === 'fist');
+
+  const indexTip = landmarkToCanvasXY(landmarks[8]);
+
+  if (gesture === 'pinch') {
+    if (lastPoint) {
+      drawCtx.strokeStyle = strokeColor;
+      drawCtx.lineWidth = strokeWidth;
+      drawCtx.lineCap = 'round';
+      drawCtx.lineJoin = 'round';
+      drawCtx.beginPath();
+      drawCtx.moveTo(lastPoint.x, lastPoint.y);
+      drawCtx.lineTo(indexTip.x, indexTip.y);
+      drawCtx.stroke();
+    }
+    lastPoint = indexTip;
+  } else if (gesture === 'fist') {
+    smoothedFist++;
+    if (smoothedFist > 2) {
+      const eraseRadius = 34;
+      drawCtx.save();
+      drawCtx.globalCompositeOperation = 'destination-out';
+      drawCtx.beginPath();
+      drawCtx.arc(indexTip.x, indexTip.y, eraseRadius, 0, Math.PI * 2);
+      drawCtx.fill();
+      drawCtx.restore();
+    }
+    lastPoint = null;
+  } else {
+    smoothedFist = 0;
+    lastPoint = null;
+  }
+}
+
+const hands = new Hands({
+  locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4/${file}`
+});
+hands.setOptions({
+  maxNumHands: 1,
+  modelComplexity: 1,
+  minDetectionConfidence: 0.6,
+  minTrackingConfidence: 0.6
+});
+hands.onResults(onResults);
+
+let camera = null;
+
+async function start() {
+  errMsg.textContent = '';
+  statusLine.innerHTML = '<b>requesting camera…</b>';
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 960, height: 720 }, audio: false });
+    video.srcObject = stream;
+    await video.play();
+    resizeCanvases();
+    placeholder.style.display = 'none';
+    statusLine.innerHTML = '<b>tracking</b> · model loading…';
+
+    camera = new Camera(video, {
+      onFrame: async () => { await hands.send({ image: video }); },
+      width: 960,
+      height: 720
+    });
+    camera.start();
+    statusLine.innerHTML = '<b>live</b> · hand tracking active';
+  } catch (err) {
+    console.error(err);
+    errMsg.textContent = 'Camera access failed: ' + (err.message || err.name) + '. Check browser permissions and reload.';
+    statusLine.textContent = 'camera blocked';
+  }
+}
+
+startBtn.addEventListener('click', start);
+</script>
+</body>
+</html>
